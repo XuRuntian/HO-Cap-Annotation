@@ -107,7 +107,29 @@ class BatchLauncherTests(unittest.TestCase):
             "--fah-python": "/env/bin/python",
         }.items():
             self.assertEqual(args[args.index(option) + 1], value)
-        self.assertEqual(self.launch(JOBS="2").returncode, 2)
+        parallel = self.launch(JOBS="2")
+        self.assertEqual(parallel.returncode, 0, parallel.stderr)
+        args = json.loads(parallel.stdout.splitlines()[-1])
+        self.assertEqual(args[args.index("--workers") + 1], "2")
+
+    def test_fah_precheck_accepts_two_workers(self):
+        config = self.root / "fah.json"
+        config.write_text("{}")
+        output = self.root / "fah-results"
+        rows = run_batch(
+            self.data,
+            output,
+            [dict(sequence=n) for n in ("one", "two with spaces")],
+            BatchOptions(mode="precheck", detector="fah", fah_config=config,
+                         fah_python=Path(sys.executable)),
+            workers=2,
+            cpu_threads=1,
+        )
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(all(r["status"] == "04_failed" and "InputError" in r["reason"]
+                            for r in rows))
+        with (output / "summary.csv").open() as f:
+            self.assertEqual(len(list(csv.DictReader(f))), 2)
 
     def test_modes_output_override_replace_and_exit_status(self):
         result = self.launch(
@@ -121,6 +143,27 @@ class BatchLauncherTests(unittest.TestCase):
         self.assertIn("--replace", args)
         self.assertEqual(args[args.index("--mode") + 1], "precheck")
         self.assertEqual(args[args.index("--batch-results") + 1], "/tmp/custom batch")
+
+    def test_fah_sequence_workdirs_preserve_manual_final(self):
+        source, _ = nonempty_capture(self.root / "manual")
+        work = source / "hand_annotations"
+        final = work / "final"
+        final.mkdir(parents=True)
+        marker = final / "manual.txt"
+        marker.write_text("keep")
+        config = self.root / "fah.json"
+        config.write_text("{}")
+        output = source.parent / "batch_results"
+        rows = run_batch(
+            source.parent, output, [dict(sequence=source.name)],
+            BatchOptions(mode="run", detector="fah", fah_config=config,
+                         fah_python=Path(sys.executable), sequence_workdirs=True),
+        )
+        self.assertEqual(rows[0]["status"], "03_needs_review")
+        self.assertIn("manual final preserved", rows[0]["reason"])
+        self.assertEqual(marker.read_text(), "keep")
+        self.assertEqual(list(work.iterdir()), [final])
+        self.assertFalse((output / "work").exists())
 
     def test_existing_group_results_are_not_selected_as_sequences(self):
         output = self.data / "batch_results"

@@ -231,15 +231,33 @@ class PipelineTests(unittest.TestCase):
             p[:, 48] = torch.tensor([0.0, 1.0, 2.0])
             self.assertGreater(float(loss([p])), 0.0)
 
-    @unittest.skipUnless(
-        Path("/home/xrt/models/mano_v1_2/models/MANO_RIGHT.pkl").exists(),
-        "Licensed MANO assets required",
-    )
+    def test_fit_2d_weights_respect_inliers_and_preserve_unit_weight_scale(self):
+        import torch
+        from hocap_annotation.loss import Keypoint2DLoss
+
+        pred = torch.full((1, 4, 2), 0.25, requires_grad=True)
+        target = torch.tensor([[[0.35, 0.25], [0.65, 0.25],
+                                [float("nan"), 0.25], [0.95, 0.25]]])
+        mask = torch.tensor([[True, True, False, False]])
+        loss = Keypoint2DLoss()
+        torch.testing.assert_close(loss(pred, target, mask),
+                                   loss(pred, target, mask, weights=torch.ones_like(mask)))
+        weighted = loss(pred, target, mask, weights=torch.tensor([[1., 3., 9., 9.]]))
+        self.assertAlmostEqual(float(weighted), 0.325, places=6)
+        dropped = loss(pred, target, mask, weights=torch.tensor([[1., 0., 9., 9.]]))
+        dropped.backward()
+        torch.testing.assert_close(pred.grad[0, 1:], torch.zeros(3, 2))
+        self.assertEqual(float(loss(pred, target, mask, weights=torch.zeros_like(mask))), 0.)
+
     def test_cpu_fit_export_and_consumer_contract(self):
+        models = next((p for p in (Path.home() / "models/mano",
+                                    Path("/home/xrt/models/mano_v1_2/models"))
+                       if (p / "MANO_RIGHT.pkl").exists() and (p / "MANO_LEFT.pkl").exists()), None)
+        if models is None:
+            self.skipTest("Licensed MANO assets required")
         import torch
         from manopth.manolayer import ManoLayer
 
-        models = Path("/home/xrt/models/mano_v1_2/models")
         torch.set_num_threads(2)
         with tempfile.TemporaryDirectory() as root:
             _, seq = capture(root, 3)
@@ -260,8 +278,7 @@ class PipelineTests(unittest.TestCase):
             points = j[0].numpy() / 1000.0
             observations(seq, points)
             triangulate(seq, device="cpu", steps=0, threshold=1.0)
-            with patch.dict(sys.modules, {"meshsdf_loss_cuda": None}):
-                fit(seq, models, device="cpu", steps=2)
+            fit(seq, models, device="cpu", steps=2)
             out = export(seq)
             with np.load(out) as result:
                 self.assertEqual(
@@ -281,6 +298,27 @@ class PipelineTests(unittest.TestCase):
             meta = json.loads(out.with_name("metadata.json").read_text())
             self.assertEqual(meta["image_manifest_sha256"], digest(seq.path))
             self.assertFalse((seq.workdir / "final").exists())
+            weights_path, pose_path = (Path(root) / name for name in ("weights.npz", "pose.npz"))
+            weights = np.ones((3, 6, 2, 21), np.float32)
+            wrong = dict(seq.common(), camera_ids=np.array(seq.camera_ids[::-1]))
+            atomic_npz(weights_path, **wrong, weights=weights)
+            with self.assertRaisesRegex(ValueError, "different prepared"):
+                fit(seq, models, device="cpu", steps=1, replace=True,
+                    weights_2d_path=weights_path)
+            atomic_npz(weights_path, **seq.common(), weights=weights)
+            local = np.zeros((3, 2, 45), np.float32)
+            local[0, 0, 0] = 0.1
+            warm = np.zeros((3, 2), bool)
+            warm[0, 0] = True
+            atomic_npz(pose_path, **seq.common(), hand_pose=local, valid=warm)
+            fit(seq, models, device="cpu", steps=2, replace=True,
+                weights_2d_path=weights_path, initial_pose_path=pose_path)
+            diagnostics = seq.load("fit_diagnostics.npz")
+            self.assertEqual(str(diagnostics["weights_2d_sha256"]), digest(weights_path))
+            self.assertEqual(str(diagnostics["initial_pose_sha256"]), digest(pose_path))
+            fit_state = seq.load("fit_parameters.npz")
+            self.assertAlmostEqual(float(fit_state["hand_pose"][0, 0, 0]), 0.1, delta=0.02)
+            export(seq, replace=True)
             # Optional integration with the actual independent annotation consumer.
             consumer = Path("/home/xrt/3DHandsForAll")
             if (consumer / "sequence_store.py").exists():

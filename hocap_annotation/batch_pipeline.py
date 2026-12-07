@@ -45,6 +45,7 @@ class BatchOptions:
     resume: bool = False
     replace: bool = False
     work_root: Path | None = None
+    sequence_workdirs: bool = False
     reuse_workdir_name: str | None = None
     hand_model: Path | None = None
     mano_root: Path | None = None
@@ -65,6 +66,8 @@ class BatchOptions:
     policy: QualityPolicy = field(default_factory=QualityPolicy)
 
     def __post_init__(self):
+        if self.sequence_workdirs and self.work_root is not None:
+            raise ValueError("Choose either per-sequence workdirs or a shared work root")
         if self.mode not in ("report", "precheck", "run"):
             raise ValueError("Invalid batch mode")
         if (
@@ -240,18 +243,24 @@ def _process(source, job, work, options, detail):
     inspection = inspect_inputs(source, options.policy)
     detail["input"] = {k: v for k, v in inspection.items() if k != "expected_manifest"}
     detail["total_frames"] = inspection["total_frames"]
-    readonly = options.mode == "report"
+    manual = work / "final"
+    protected = options.sequence_workdirs and (manual.exists() or manual.is_symlink())
+    readonly = options.mode == "report" or protected
+    if protected:
+        detail["manual_final_preserved"] = True
     default_reuse = "hand_annotations_fah" if options.detector == "fah" else "hand_annotations"
     reuse_name = options.reuse_workdir_name or default_reuse
     reuse = Path(
         job.get("reuse_workdir", source / reuse_name)
     ).resolve()
-    if readonly and (
+    if readonly and not protected and (
         not (work / "inputs/manifest.json").is_file()
         or not (work / "predictions/observations_2d.npz").is_file()
     ):
         work = reuse
     detail["workdir"] = str(work)
+    if protected and not (work / "predictions/observations_2d.npz").is_file():
+        return "03_needs_review", "manual final preserved; no automatic observations to verify"
     if readonly and not (work / "inputs/manifest.json").is_file():
         return "03_needs_review", "no verified prepared inputs; run precheck mode"
     with StageCache(work, source, readonly=readonly) as cache:
@@ -588,14 +597,12 @@ def _job_results(results, resolved, work_root, options, workers, cpu_threads):
 def run_batch(data_root, batch_results, jobs, options, *, workers=1, cpu_threads=2):
     if not isinstance(workers, int) or not 1 <= workers <= 32 or cpu_threads < 1:
         raise ValueError("workers must be 1..32 and cpu_threads must be positive")
-    if options.detector == "fah" and options.mode != "report" and workers != 1:
-        raise ValueError("FAH requires --workers 1 to avoid competing for GPU memory")
     data_root = Path(data_root).resolve()
     output = Path(batch_results).absolute()
     work_root = (
         Path(options.work_root).absolute() if options.work_root is not None else None
     )
-    if options.detector == "fah" and work_root is None:
+    if options.detector == "fah" and work_root is None and not options.sequence_workdirs:
         work_root = output / "work"
     resolved = []
     for job in jobs:

@@ -71,6 +71,8 @@ def main():
         help="Minimum ray angle in degrees; reject ill-conditioned geometry",
     )
     p.add_argument("--fit-steps", type=int, default=10000)
+    p.add_argument("--fit-2d-weights", type=Path, help="Optional per-observation weights NPZ")
+    p.add_argument("--fit-initial-pose", type=Path, help="Optional local axis-angle warm start NPZ")
     p.add_argument("--lr", type=float, default=0.001)
     shape = p.add_mutually_exclusive_group()
     shape.add_argument(
@@ -164,6 +166,8 @@ def main():
                 a.lr,
                 betas,
                 replace=a.replace,
+                weights_2d_path=a.fit_2d_weights,
+                initial_pose_path=a.fit_initial_pose,
             )
         else:
             pipeline.export(seq, a.replace)

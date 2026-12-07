@@ -4,6 +4,8 @@ No HoloLens, object models, masks, depth fitting or offscreen-render imports.
 The original full HO-Cap scripts remain available separately.
 """
 
+import hashlib
+import io
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -301,6 +303,26 @@ def reconstruction_metadata(seq, tri):
     return metadata
 
 
+def _fit_input(seq, path, key, shape, *, cameras=False, validity=False):
+    raw = Path(path).read_bytes()
+    with np.load(io.BytesIO(raw), allow_pickle=False) as z:
+        if (
+            str(z["manifest_sha256"]) != seq.fingerprint
+            or z["frame_ids"].tolist() != seq.frame_ids
+            or (cameras and z["camera_ids"].tolist() != seq.camera_ids)
+        ):
+            raise ValueError(f"{key} belongs to different prepared frames or cameras")
+        values = np.asarray(z[key], dtype=np.float32)
+        if values.shape != shape or not np.isfinite(values).all():
+            raise ValueError(f"{key} must be finite with shape {shape}")
+        if validity:
+            mask = z["valid"]
+            if mask.shape != shape[:-1] or mask.dtype != np.bool_:
+                raise ValueError("Initial pose validity must be a bool [frames,2] array")
+            values = (values, mask)
+    return values, hashlib.sha256(raw).hexdigest()
+
+
 def fit(
     seq,
     mano_root,
@@ -312,6 +334,9 @@ def fit(
     max_error_px=25.0,
     replace=False,
     max_joint_error_m=0.05,
+    *,
+    weights_2d_path=None,
+    initial_pose_path=None,
 ):
     import torch
     from manopth.manolayer import ManoLayer
@@ -348,6 +373,18 @@ def fit(
     if beta.shape != (2, 10) or not np.isfinite(beta).all():
         raise ValueError("betas must be finite [2,10], right then left")
     t = len(seq.frame_ids)
+    weights_2d = initial_local = initial_valid = None
+    experimental_inputs = {}
+    if weights_2d_path is not None:
+        weights_2d, experimental_inputs["weights_2d_sha256"] = _fit_input(
+            seq, weights_2d_path, "weights", obs["valid"].shape, cameras=True
+        )
+        if (weights_2d < 0).any():
+            raise ValueError("2D weights must be nonnegative")
+    if initial_pose_path is not None:
+        (initial_local, initial_valid), experimental_inputs["initial_pose_sha256"] = _fit_input(
+            seq, initial_pose_path, "hand_pose", (t, 2, 45), validity=True
+        )
     poses = np.zeros((t, 2, 51), np.float32)
     valid = np.zeros((t, 2), bool)
     losses = np.full((2, steps), np.nan, np.float32)
@@ -396,10 +433,20 @@ def fit(
         mask3 = torch.tensor(tri["valid"][indices, h], device=device)
         targets2 = torch.tensor(obs["keypoints"][indices, :, h], device=device) / sizes
         mask2 = torch.tensor(tri["inliers"][indices, :, h], device=device)
+        weights2 = None if weights_2d is None else torch.from_numpy(
+            weights_2d[indices, :, h]
+        ).to(device)
         init = torch.zeros((len(indices), 51), device=device)
         with torch.no_grad():
             _, neutral = layer(init[:, :48], b)
             init[:, 48:] = target[:, 0] - neutral[:, 0] / 1000.0
+            if initial_local is not None and initial_valid[indices, h].any():
+                use = initial_valid[indices, h]
+                local_init = torch.from_numpy(initial_local[indices[use], h]).to(device)
+                centered = local_init - layer.th_hands_mean
+                init[torch.as_tensor(use, device=device), 3:48] = torch.linalg.solve(
+                    layer.th_selected_comps.T, centered.T
+                ).T
         p = torch.nn.Parameter(init)
         optimizer = torch.optim.Adam([p], lr=lr)
         # Smooth only adjacent valid portions, never bridge missing hand instances.
@@ -415,7 +462,7 @@ def fit(
             q = torch.einsum("cij,fkj->fcki", M, homogeneous)
             pixels = q[..., :2] / q[..., 2:3].clamp_min(1e-5) / sizes
             l3 = loss3(joints[mask3].reshape(1, -1, 3), target[mask3].reshape(1, -1, 3))
-            l2 = loss2(pixels, targets2, mask2 & (q[..., 2] > 1e-5))
+            l2 = loss2(pixels, targets2, mask2 & (q[..., 2] > 1e-5), weights=weights2)
             ls = sum((smooth([p[g]]) * len(g) for g in groups), p.sum() * 0) / max(
                 1, len(indices)
             )
@@ -462,6 +509,7 @@ def fit(
         triangulation_sha256=np.array(
             digest(seq.workdir / "predictions/joints_3d.npz")
         ),
+        **{key: np.array(value) for key, value in experimental_inputs.items()},
     )
     atomic_npz(
         path,
@@ -495,6 +543,7 @@ def fit(
             shape="mean" if betas is None else "provided",
             depth_enabled=False,
             model_sha256=fingerprints,
+            **experimental_inputs,
         ),
     )
     return path

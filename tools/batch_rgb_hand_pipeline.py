@@ -26,10 +26,15 @@ def main():
         type=Path,
         help="List of objects with sequence and optional per-sequence shape/exclusion/reuse settings",
     )
-    p.add_argument(
+    layout = p.add_mutually_exclusive_group()
+    layout.add_argument(
         "--work-root",
         type=Path,
         help="Default: <batch-results>/work for FAH, <sequence>/hand_annotations for MediaPipe",
+    )
+    layout.add_argument(
+        "--sequence-workdirs", action="store_true",
+        help="Store automatic results in each sequence's hand_annotations/; never modify a workdir containing final/",
     )
     p.add_argument("--reuse-workdir-name",
                    help="Default: hand_annotations_fah for FAH, hand_annotations for MediaPipe")
@@ -58,7 +63,7 @@ def main():
         "--workers",
         type=int,
         default=1,
-        help="Concurrent sequences (1..32); one parent writes the batch index",
+        help="Concurrent sequences (1..32); CUDA workers share the same GPU",
     )
     p.add_argument("--triangulation-steps", type=int, default=100)
     p.add_argument("--fit-steps", type=int, default=10000)
@@ -79,8 +84,6 @@ def main():
             raise ValueError("cpu-threads must be positive")
         if not 1 <= a.workers <= 32:
             raise ValueError("workers must be between 1 and 32")
-        if a.detector == "fah" and a.mode != "report" and a.workers != 1:
-            raise ValueError("FAH requires --workers 1")
         root = a.data_root.resolve()
         if a.jobs_json:
             jobs = json.loads(a.jobs_json.read_text())
@@ -122,6 +125,7 @@ def main():
             resume=a.resume,
             replace=a.replace,
             work_root=a.work_root,
+            sequence_workdirs=a.sequence_workdirs,
             reuse_workdir_name=a.reuse_workdir_name,
             hand_model=a.hand_model,
             mano_root=a.mano_root,

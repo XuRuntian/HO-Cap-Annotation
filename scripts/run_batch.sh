@@ -6,7 +6,7 @@ if [[ ${1:-} == --help || ${1:-} == -h ]]; then
     printf '%s\n' \
       'Usage: bash scripts/run_batch.sh DATA_PARENT HAND_SHAPE_DIRECTORY_OR_BETAS_JSON' \
       'Only direct child sequences containing rgbd/ are selected.' \
-      'Default: FAH, one worker, results and predictions under DATA_PARENT/batch_results_fah.' \
+      'Default: FAH, one worker (set JOBS to override), results under DATA_PARENT/batch_results_fah.' \
       'DETECTOR=mediapipe restores the original detector and output locations.' \
       'Environment: DETECTOR, FAH_PYTHON, FAH_CONFIG, JOBS, MODE, BATCH_RESULTS,' \
       'MANO_PYTHON, MANO_ROOT, HAND_MODEL, DEVICE, CPU_THREADS, REPLACE (0/1).' \
@@ -49,10 +49,6 @@ fi
 command -v "$MANO_PYTHON" >/dev/null || { echo 'Set MANO_PYTHON to the pipeline Python.' >&2; exit 2; }
 MODE=${MODE:-run}
 case "$MODE" in run|precheck|report) ;; *) echo 'Invalid MODE.' >&2; exit 2;; esac
-if [[ $DETECTOR == fah && $MODE != report && $JOBS != 1 ]]; then
-    echo 'Use JOBS=1 for FAH detection to avoid GPU memory contention.' >&2
-    exit 2
-fi
 REPLACE_ARGS=()
 case "${REPLACE:-0}" in
     0) ;;

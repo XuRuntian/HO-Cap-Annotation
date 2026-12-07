@@ -123,8 +123,8 @@ bash scripts/run_batch.sh "$DATA_PARENT" "$HOME/hand_shapes/02_standard"
 DETECTOR=mediapipe bash scripts/run_batch.sh "$DATA_PARENT" "$HOME/hand_shapes/02_standard"
 ```
 
-FAH 的检测和重建固定用一个 worker，避免多个序列同时加载模型；只读报告不受此限制。
-MediaPipe 的 `JOBS` 默认2，范围1至32，表示同时处理的序列数，不是同时处理的数据组数。
+FAH 的 `JOBS` 默认1，MediaPipe 默认2。可设为1至32，表示同一个批次里同时处理的序列数，
+不是数据组数或 CPU 线程数。FAH 每个 worker 可能同时加载一份模型，要按组的总并行数预留显存。
 多进程使用spawn，各序列独立工作；父进程统一维护一个summary.csv及四个分类目录。
 CUDA设备由所有worker共享，4并行不保证显存足够，OOM时减少JOBS。
 JOBS大于1时每个序列独立进程，普通异常或单个worker崩溃会记录失败，
@@ -178,8 +178,9 @@ MediaPipe 的 Python 入口也可直接传 `--workers 4`（默认1）；改变�
 
 Python 入口保留 MediaPipe 兼容默认。显式传 `--detector fah` 即可使用 FAH，
 配置和解释器可用 `--fah-config`、`--fah-python` 指定。
-MediaPipe 默认输出到各序列的 hand_annotations；需要隔离实验时，
-显式增加 `--work-root /path/to/isolated_work`，不要直接覆盖生产结果：
+MediaPipe 默认输出到各序列的 hand_annotations；FAH 的 Python 入口可传
+`--sequence-workdirs` 使用同一层级。有人工 `final/` 时只验证已有自动结果，不改文件。
+需要隔离实验时，显式增加 `--work-root /path/to/isolated_work`，不要直接覆盖生产结果：
 
 ```bash
 PY="$HOME/miniconda3/envs/hocap-annotation/bin/python"
