@@ -383,3 +383,26 @@ cd /home/xrt/HO-Cap-Annotation
 未验证：完整259帧/GPU运行、GUI人工视觉验收、跨相机左右手误分类恢复、个体手型估计与深度约束。同步帧间平滑假设等时间间隔，未做不规则时间间隔加权。CPU测试成功也不代表每帧估计都可接受，应先检查 `fit_diagnostics.npz` 与六视角叠加。
 
 本次真实3帧测试使用三角化5次迭代、拟合10,000次迭代：6个手部实例有5个通过检查，重投影中位误差5.4–8.1 px；第2帧右手误差35.5 px，被标为无效。左右手导出后以平手轴角重新构建 mesh，与内部 PCA mesh 的最大顶点差均为0 mm。实际编辑器加载器已成功读取导出；未进行GUI视觉验收。
+
+## Ego 鱼眼去畸变（独立可选）
+
+在 HO-Cap 仓库根目录运行。这个工具只处理第一视角视频，不改变六视角流水线，也不加载模型。
+需要 NumPy、OpenCV 和 PyYAML。本机可直接使用相邻 FAH 仓库的 Python 环境。
+
+```bash
+ego=../data/L4-L6-01/Fingertip_Precision_01/ego
+../FAH/.venv/bin/python tools/rectify_ego.py "$ego" ../results/fingertip_left
+../FAH/.venv/bin/python tools/rectify_ego.py "$ego" ../results/fingertip_stereo --stereo
+```
+
+输入为 `ego/calibrations/camera-camchain.yaml`、`ego/videos/{left,right}.mkv` 和
+`ego/timestamps/{left,right}_timestamps.txt`（第二列为秒）。单目只读取左目。
+使用 Double Sphere 标定将目标针孔像素反投影到原图，再进行双线性采样。
+沿用 L4-L6-01 对比实验参数，输出尺寸取标定分辨率（1920×1200），主点取左目标定值，
+单目焦距 536 px，双目焦距 565 px。不同镜头需重新验证焦距，映射越界时工具会报错以避免黑边。
+双目根据 `cam1.T_cn_cnm1` 校正，保留时间差严格小于 5 ms 的唯一配对，跳过未匹配帧。
+
+输出目录必须不存在。`left/` 和可选的 `right/` 按输出序号从 000000 开始保存无损 PNG。
+最后写入 `calibration.npz`，包含目标内参 `K`、基线 `baseline`（米，单目为零）、
+从校正坐标系到原始相机的旋转 `camera_from_rectified`（首项也保存为 `left_from_rectified`），
+以及按相机和输出序号排列的原视频零起始帧号 `indices` 和时间戳 `timestamps`。
