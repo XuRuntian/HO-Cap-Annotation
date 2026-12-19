@@ -53,13 +53,20 @@ if (( NEXT_DETECTOR )); then
     echo '--detector requires fah or mediapipe.' >&2
     exit 2
 fi
+fah_root="$HOME/FAH"
+if [[ ! -d "$fah_root" && -d "$REPO_ROOT/../FAH" ]]; then
+    fah_root="$REPO_ROOT/../FAH"
+fi
+if [[ -z ${MANO_PYTHON:-} && ! -x "$HOME/miniconda3/envs/hocap-annotation/bin/python" && -x "$REPO_ROOT/.venv/bin/python" ]]; then
+    MANO_PYTHON="$REPO_ROOT/.venv/bin/python"
+fi
 MANO_PYTHON=${MANO_PYTHON:-"$HOME/miniconda3/envs/hocap-annotation/bin/python"}
 export MANO_PYTHON
 DETECT_ARGS=(--detector "$DETECTOR")
 case "$DETECTOR" in
     fah)
-        DETECT_PYTHON=${DETECT_PYTHON:-${FAH_PYTHON:-"$HOME/FAH/.venv/bin/python"}}
-        DETECT_ARGS+=(--fah-config "${FAH_CONFIG:-$HOME/FAH/configs/local.json}")
+        DETECT_PYTHON=${DETECT_PYTHON:-${FAH_PYTHON:-"$fah_root/.venv/bin/python"}}
+        DETECT_ARGS+=(--fah-config "${FAH_CONFIG:-$fah_root/configs/local.json}")
         ;;
     mediapipe) DETECT_PYTHON=${DETECT_PYTHON:-"$MANO_PYTHON"} ;;
     *) echo 'DETECTOR must be fah or mediapipe.' >&2; exit 2 ;;

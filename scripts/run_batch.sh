@@ -39,6 +39,10 @@ if [[ ! -f "$SHAPE/betas.json" || ! -f "$SHAPE/metadata.json" ]]; then
     exit 2
 fi
 SHAPE=$(cd -- "$SHAPE" && pwd -P)
+fah_root="$HOME/FAH"
+if [[ ! -d "$fah_root" && -d "$REPO/../FAH" ]]; then
+    fah_root="$REPO/../FAH"
+fi
 if [[ -z ${MANO_PYTHON:-} ]]; then
     if [[ -x "$REPO/.venv/bin/python" ]]; then
         MANO_PYTHON="$REPO/.venv/bin/python"
@@ -77,8 +81,8 @@ exec "$MANO_PYTHON" "$REPO/tools/batch_rgb_hand_pipeline.py" "$ROOT" \
     --batch-results "$BATCH_RESULTS" --hand-shape "$SHAPE" \
     --mano-root "${MANO_ROOT:-$HOME/models/mano}" \
     --hand-model "${HAND_MODEL:-$REPO/config/checkpoints/mediapipe/hand_landmarker.task}" \
-    --detector "$DETECTOR" --fah-python "${FAH_PYTHON:-$HOME/FAH/.venv/bin/python}" \
-    --fah-config "${FAH_CONFIG:-$HOME/FAH/configs/local.json}" \
+    --detector "$DETECTOR" --fah-python "${FAH_PYTHON:-$fah_root/.venv/bin/python}" \
+    --fah-config "${FAH_CONFIG:-$fah_root/configs/local.json}" \
     --device "${DEVICE:-cuda}" --cpu-threads "${CPU_THREADS:-2}" \
     --workers "$JOBS" --mode "$MODE" --resume "${REPLACE_ARGS[@]}" \
     --sequences "${SEQUENCES[@]}"
